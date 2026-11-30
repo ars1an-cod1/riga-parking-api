@@ -47,4 +47,16 @@ fn main() {
     for zone in &zones{ // barrow
         zone.info();
     }
-}
+        let mut cheapest= &zones[0]; // assume the first zone is the cheapest
+
+        for zone in &zones{// for every zone works once 
+            if zone.first_hour < cheapest.first_hour{ //comparision oaaf first hours 
+                cheapest=zone; // cheapest so far 
+           
+            
+            }
+        }
+         println!("The cheapest zone:");// need to write after loop
+        cheapest.info();
+    }
+
