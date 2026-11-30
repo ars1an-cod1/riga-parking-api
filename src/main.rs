@@ -29,4 +29,5 @@ fn main() {
     };
 
     d_zone.info();
+    println!("3 hours costs {} EUR", d_zone.price_for(3.0));
 }
