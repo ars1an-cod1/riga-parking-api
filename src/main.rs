@@ -26,8 +26,25 @@ fn main() {
         first_hour: 1.00,
         next_hour: 1.50,
         min_fee: 0.30,
+
     };
 
-    d_zone.info();
-    println!("3 hours costs {} EUR", d_zone.price_for(3.0));
+        let c_zone = Zone {
+        zone: String::from("C"),
+        first_hour: 1.50,
+        next_hour: 2.00,
+        min_fee: 0.40,
+        };
+        let r_zone = Zone {
+        zone: String::from("R"),
+        first_hour: 5.00,
+        next_hour: 8.00,
+        min_fee: 1.30,
+    };
+
+     let zones = vec![d_zone,c_zone,r_zone]; // rust try to find these variables if you dont have rust can not find them 
+
+    for zone in &zones{ // barrow
+        zone.info();
+    }
 }
