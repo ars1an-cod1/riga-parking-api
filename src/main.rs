@@ -19,6 +19,16 @@ impl Zone {
         return price;
     }
 }
+fn find_cheapest(zones: &Vec<Zone>, hours: f64) -> &Zone {
+    let mut cheapest = &zones[0];
+
+    for zone in zones {
+        if zone.price_for(hours) < cheapest.price_for(hours) {
+            cheapest = zone;
+        }
+    }
+    cheapest
+}
 
 fn main() {
     let d_zone = Zone {
@@ -26,37 +36,28 @@ fn main() {
         first_hour: 1.00,
         next_hour: 1.50,
         min_fee: 0.30,
-
     };
 
-        let c_zone = Zone {
+    let c_zone = Zone {
         zone: String::from("C"),
         first_hour: 1.50,
         next_hour: 2.00,
         min_fee: 0.40,
-        };
-        let r_zone = Zone {
+    };
+    let r_zone = Zone {
         zone: String::from("R"),
         first_hour: 5.00,
         next_hour: 8.00,
         min_fee: 1.30,
     };
 
-     let zones = vec![d_zone,c_zone,r_zone]; // rust try to find these variables if you dont have rust can not find them 
+    let zones = vec![d_zone, c_zone, r_zone]; // rust try to find these variables if you dont have rust can not find them 
 
-    for zone in &zones{ // barrow
+    for zone in &zones {
+        // barrow
         zone.info();
     }
-        let mut cheapest= &zones[0]; // assume the first zone is the cheapest
-
-        for zone in &zones{// for every zone works once 
-            if zone.first_hour < cheapest.first_hour{ //comparision oaaf first hours 
-                cheapest=zone; // cheapest so far 
-           
-            
-            }
-        }
-         println!("The cheapest zone:");// need to write after loop
-        cheapest.info();
-    }
-
+    let cheapest = find_cheapest(&zones, 3.0);
+    println!("Cheapest for 3 hours:");
+    cheapest.info();
+}
