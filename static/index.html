@@ -440,7 +440,8 @@
       const res = await fetch('/ask', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question })
+        // send my GPS position too, if the user allowed it
+        body: JSON.stringify(me ? { question, lat: me.lat, lon: me.lon } : { question })
       });
       if (res.status === 404 || res.status === 405) throw new Error('The API has no POST /ask yet. Add it in src/main.rs and restart cargo run.');
       if (!res.ok) throw new Error('The API answered ' + res.status + '. Check the cargo run terminal for the error.');
