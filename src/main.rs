@@ -3,6 +3,7 @@ use axum::{Json, Router, extract::Query, routing::get}; // import from axum: Jso
 use serde::{Deserialize, Serialize}; // import from serde: CSV -> Zone and Zone -> JSON
 use std::error::Error;
 use std::sync::Arc;
+use tower_http::services::ServeDir; // serves files from a folder (our map UI in static/)
 
 #[derive(Deserialize, Serialize, Clone)] // auto-generate code: CSV row -> Zone, Zone -> JSON
 struct Zone {
@@ -219,11 +220,12 @@ println!("Loaded {} neighborhoods", state.neighborhoods.len());
         .route("/cheapest", get(cheapest_zone)) // open /the cheapest door
         .route("/health", get(health)) // does server work ?
         .route("/neighborhoods", get(list_neighborhoods))// open /the neighborhods list
-        .route("/nearby", get(nearby))            
+        .route("/nearby", get(nearby))
+        .fallback_service(ServeDir::new("static")) // any other address: look for a file in static/ (the map UI at /)
         .with_state(state); // give the shared shelf to all handers 
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?; // listen on port 3000
-    println!("Server running on http://localhost:3000");
+    println!("Server running on http://localhost:3000 (map UI at /)");
     axum::serve(listener, app).await?; // start the server and wait for requests
 
     Ok(())
