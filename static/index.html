@@ -69,6 +69,15 @@
   input[type=range] { flex: 1; accent-color: var(--accent); }
   .km { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 64px; text-align: right; }
 
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip {
+    font: inherit; font-size: 14px; font-weight: 600; padding: 8px 14px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--paper); color: var(--ink); cursor: pointer;
+  }
+  .chip:hover { border-color: var(--accent); }
+  .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
   .summary { padding: 16px 28px 8px; font-size: 14px; color: var(--soft); min-height: 44px; }
   .summary b { color: var(--ink); }
 
@@ -146,6 +155,15 @@
       <input id="km" type="range" min="0.5" max="6" step="0.5" value="1.5" aria-label="Maximum distance in kilometres">
       <span class="km" id="kmOut">1.5 km</span>
     </div>
+
+    <label class="field" id="hoursLabel">Park for</label>
+    <div class="chips" role="group" aria-labelledby="hoursLabel" id="hours">
+      <button class="chip" data-h="1" aria-pressed="true">1 h</button>
+      <button class="chip" data-h="2" aria-pressed="false">2 h</button>
+      <button class="chip" data-h="3" aria-pressed="false">3 h</button>
+      <button class="chip" data-h="4" aria-pressed="false">4 h</button>
+      <button class="chip" data-h="8" aria-pressed="false">8 h</button>
+    </div>
   </div>
 
   <div class="summary" id="summary" aria-live="polite"></div>
@@ -159,7 +177,7 @@
     <span><i style="background:var(--zone-D)"></i>D</span>
     <span><i style="background:var(--zone-free)"></i>Free</span>
   </div>
-  <footer>Prices: first hour, Rīgas satiksme tariff zones. API: Rust + Axum.</footer>
+  <footer>Prices: Rīgas satiksme tariff zones (first hour + each next hour). API: Rust + Axum.</footer>
 </aside>
 
 <main id="map" aria-label="Map of Riga"></main>
@@ -176,6 +194,13 @@
   const kmOut = document.getElementById('kmOut');
   const list = document.getElementById('list');
   const summary = document.getElementById('summary');
+  const hoursBox = document.getElementById('hours');
+  let hours = 1;
+
+  // total_price comes from the API once /nearby uses price_for(hours);
+  // until then the API only sends price_per_hour (first hour)
+  const priceOf = r => (r.total_price ?? r.price_per_hour);
+  const hoursText = h => h === 1 ? '1 hour' : h + ' hours';
 
   // ---- map ----
   const map = L.map('map', { zoomControl: true }).setView([56.951, 24.11], 13);
@@ -208,7 +233,7 @@
 
   function popupHtml(rows) {
     const r0 = rows[0];
-    const lines = rows.map(r => `Zone ${zoneLabel(r.zone)}: <b>${fmtPrice(r.price_per_hour)}</b>${r.price_per_hour ? ' / first hour' : ''}`).join('<br>');
+    const lines = rows.map(r => `Zone ${zoneLabel(r.zone)}: <b>${fmtPrice(priceOf(r))}</b>${priceOf(r) ? ' for ' + hoursText(hours) : ''}`).join('<br>');
     return `<b>${r0.neighborhood}</b><br>${lines}<br><span style="color:#5A6478">${fmtKm(r0.distance_km)}</span>`;
   }
 
@@ -238,7 +263,7 @@
 
     let rows;
     try {
-      rows = await getJson(`/nearby?from=${encodeURIComponent(from)}&max_km=${km}`);
+      rows = await getJson(`/nearby?from=${encodeURIComponent(from)}&max_km=${km}&hours=${hours}`);
     } catch (e) {
       showError();
       return;
@@ -276,7 +301,7 @@
 
     const best = rows[0];
     summary.innerHTML = `<b>${rows.length}</b> ${rows.length === 1 ? 'option' : 'options'} within ${km.toFixed(1)} km of <b>${from}</b>. ` +
-      `Cheapest: <b>${fmtPrice(best.price_per_hour)}</b> in ${best.neighborhood}.`;
+      `Cheapest for ${hoursText(hours)}: <b>${fmtPrice(priceOf(best))}</b> in ${best.neighborhood}.`;
 
     rows.forEach((r, i) => {
       const li = document.createElement('li');
@@ -289,8 +314,8 @@
           <p class="meta">Zone ${zoneLabel(r.zone)} · ${fmtKm(r.distance_km)}</p>
         </div>
         <div class="price">
-          <span class="amount">${fmtPrice(r.price_per_hour)}</span>
-          <span class="unit">${r.price_per_hour ? 'first hour' : 'no fee'}</span>
+          <span class="amount">${fmtPrice(priceOf(r))}</span>
+          <span class="unit">${priceOf(r) ? 'for ' + hoursText(hours) : 'no fee'}</span>
         </div>`;
       const open = () => {
         document.querySelectorAll('.card.active').forEach(c => c.classList.remove('active'));
@@ -305,6 +330,13 @@
     });
   }
 
+  hoursBox.addEventListener('click', e => {
+    const b = e.target.closest('.chip');
+    if (!b) return;
+    hours = parseInt(b.dataset.h, 10);
+    hoursBox.querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', c === b ? 'true' : 'false'));
+    search();
+  });
   fromSel.addEventListener('change', search);
   kmInput.addEventListener('input', () => { kmOut.textContent = parseFloat(kmInput.value).toFixed(1) + ' km'; });
   kmInput.addEventListener('change', search);
