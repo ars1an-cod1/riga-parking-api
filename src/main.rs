@@ -12,6 +12,28 @@ struct Zone {
     min_fee: f64,
 }
 
+#[derive(Deserialize)]
+struct NearbyQuery {
+    from: String,
+    max_km: f64,
+
+
+
+}
+
+#[derive(Serialize)]
+struct NearbyItem{
+    neighborhood: String,
+    zone: String,
+    lat: f64,
+    lon: f64,
+    price_per_hour: f64,
+    distance_km: f64,
+
+
+}
+
+
 #[derive(Deserialize,Serialize,Clone)]
 struct Neighborhood {
     neighborhood: String,
@@ -86,6 +108,34 @@ fn find_cheapest(zones: &Vec<Zone>, hours: f64) -> &Zone {
     cheapest // loop finished = champion
 }
 
+// distance between two points on Earth, in km (Haversine formula)
+fn distance_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let r = 6371.0; // Earth's radius in km
+    let d_lat = (lat2 - lat1).to_radians();
+    let d_lon = (lon2 - lon1).to_radians();
+    let a = (d_lat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (d_lon / 2.0).sin().powi(2);
+    2.0 * r * a.sqrt().asin()
+}
+
+fn find_price(zones: &Vec<Zone>, letter: &str) -> f64 {
+    for z in zones {
+        if z.zone == letter{
+            return z.first_hour;          // that zone's first hour price
+        }
+    }
+    0.0                              // loop is done we couldn't find 
+}
+
+fn find_neighborhood(list: &Vec<Neighborhood>, name: &str) -> Option<Neighborhood> {
+    for n in list {
+        if n.neighborhood == name {
+            return Some(n.clone());   // found: a copy of that neighborhood
+        }
+    }
+    None                              // not found
+}
+
 // endpoint: GET /zones
 async fn list_zones(State(state): State<Arc<AppState>>) -> Json<Vec<Zone>> {
     Json(state.zones.clone()) // send a COPY of the shared list (needs Clone)
@@ -113,6 +163,47 @@ async fn list_neighborhoods(State(state): State<Arc<AppState>>) -> Json<Vec<Neig
     Json(state.neighborhoods.clone())
 }
 
+// GET /nearby?from=Teika&max_km=2: every neighborhood within max_km,
+// cheapest first (same price: closer first)
+async fn nearby(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<NearbyQuery>,
+) -> Json<Vec<NearbyItem>> {
+    // 1. find the starting neighborhood; unknown name -> empty list
+    let start = match find_neighborhood(&state.neighborhoods, &query.from) {
+        Some(n) => n,
+        None => return Json(Vec::new()),
+    };
+
+    // 2-4. for every neighborhood: distance, filter, price
+    let mut results = Vec::new();
+    for n in &state.neighborhoods {
+        let d = distance_km(start.lat, start.lon, n.lat, n.lon);
+        if d <= query.max_km {
+            results.push(NearbyItem {
+                neighborhood: n.neighborhood.clone(),
+                zone: n.zone.clone(),
+                lat: n.lat,
+                lon: n.lon,
+                price_per_hour: find_price(&state.zones, &n.zone),
+                distance_km: d,
+            });
+        }
+    }
+
+    // 5. sort: cheapest first, and if the price is the same, closer first
+    results.sort_by(|a, b| {
+        a.price_per_hour
+            .partial_cmp(&b.price_per_hour)
+            .unwrap()
+            .then(a.distance_km.partial_cmp(&b.distance_km).unwrap())
+    });
+
+    Json(results)
+}
+
+
+
 #[tokio::main] // start the tokio engine
 async fn main() -> Result<(), Box<dyn Error>> {
     let state = Arc::new(AppState {
@@ -121,11 +212,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
 });
 println!("Loaded {} neighborhoods", state.neighborhoods.len());
 
+
+
     let app = Router::new() // router means addres is opened for out when you have API endpoint without  .route you can not add endpoint
         .route("/zones", get(list_zones)) // open the /zones door
         .route("/cheapest", get(cheapest_zone)) // open /the cheapest door
         .route("/health", get(health)) // does server work ?
         .route("/neighborhoods", get(list_neighborhoods))// open /the neighborhods list
+        .route("/nearby", get(nearby))            
         .with_state(state); // give the shared shelf to all handers 
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?; // listen on port 3000
