@@ -1,5 +1,5 @@
 use axum::extract::State;
-use axum::{Json, Router, extract::Query, routing::get}; // import from axum: Json (response), Router (doors), get (GET request)
+use axum::{Json, Router, extract::Query, routing::{get, post}}; // import from axum: Json (response), Router (doors), get (GET request)
 use serde::{Deserialize, Serialize}; // import from serde: CSV -> Zone and Zone -> JSON
 use std::error::Error;
 use std::sync::Arc;
@@ -11,6 +11,13 @@ struct Zone {
     first_hour: f64,
     next_hour: f64,
     min_fee: f64,
+    // paid hours; Option because a cell can be empty (A-D are free on Sunday)
+    weekday_start: Option<u32>,
+    weekday_end: Option<u32>,
+    sat_start: Option<u32>,
+    sat_end: Option<u32>,
+    sun_start: Option<u32>,
+    sun_end: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +68,19 @@ struct CheapestResponse {
     hours: f64,
     total_price: f64,
 }
+// POST /ask body: the question, plus the user's GPS position if location is on
+#[derive(Deserialize)]
+struct AskRequest {
+    question: String,
+    lat: Option<f64>,
+    lon: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct AskResponse {
+    answer: String,
+}
+
 impl Zone {
     fn info(&self) {
         println!(
@@ -137,6 +157,35 @@ fn find_price(zones: &Vec<Zone>, letter: &str) -> f64 {
         }
     }
     0.0                              // loop is done we couldn't find 
+}
+
+// "paid 8:00-20:00" or "free all day"
+fn hours(start: Option<u32>, end: Option<u32>) -> String {
+    match (start, end) {
+        (Some(s), Some(e)) => format!("paid {}:00-{}:00", s, e),
+        _ => "free all day".to_string(),
+    }
+}
+
+// our data as plain text for the model: zones, prices, hours, neighborhoods
+fn zones_context(state: &AppState) -> String {
+    let mut text = String::from("ZONES:\n");
+    for z in &state.zones {
+        text.push_str(&format!(
+            "Zone {}: first hour {} EUR, each next hour {} EUR. Weekdays {}, Saturday {}, Sunday {}.\n",
+            z.zone,
+            z.first_hour,
+            z.next_hour,
+            hours(z.weekday_start, z.weekday_end),
+            hours(z.sat_start, z.sat_end),
+            hours(z.sun_start, z.sun_end)
+        ));
+    }
+    text.push_str("NEIGHBORHOODS:\n");
+    for n in &state.neighborhoods {
+        text.push_str(&format!("{} is in zone {}.\n", n.neighborhood, n.zone));
+    }
+    text
 }
 
 fn find_neighborhood(list: &Vec<Neighborhood>, name: &str) -> Option<Neighborhood> {
@@ -217,8 +266,78 @@ async fn nearby(
 
 
 
+// sends the question + our data to Groq, returns the answer text
+// (errors come back as Err(message), so the user sees what went wrong)
+async fn ask_groq(question: &str, context: &str) -> Result<String, String> {
+    let key = std::env::var("GROQ_API_KEY").map_err(|_| "GROQ_API_KEY is missing in .env".to_string())?;
+    let system = format!(
+        "You are the assistant of Riga Parking, a map app for street parking in Riga, Latvia. \
+         Answer ONLY from the data below. If a street or place is not in the data, say you don't know its zone \
+         and ask which neighborhood it is in. Answer in 2-3 short sentences, plain text, no markdown.\n\n{}",
+        context
+    );
+    let body = serde_json::json!({
+        "model": "openai/gpt-oss-120b",
+        "messages": [
+            { "role": "system", "content": system },
+            { "role": "user", "content": question }
+        ]
+    });
+    let res: serde_json::Value = reqwest::Client::new()
+        .post("https://api.groq.com/openai/v1/chat/completions")
+        .bearer_auth(key)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach Groq: {}", e))?
+        .json()
+        .await
+        .map_err(|e| format!("Groq sent something that is not JSON: {}", e))?;
+
+    // Groq answers with either choices[0].message.content or error.message
+    match res["choices"][0]["message"]["content"].as_str() {
+        Some(text) => Ok(text.to_string()),
+        None => Err(format!(
+            "Groq error: {}",
+            res["error"]["message"].as_str().unwrap_or("unknown error")
+        )),
+    }
+}
+
+// endpoint: POST /ask  {"question": "...", "lat": .., "lon": ..} -> {"answer": "..."}
+async fn ask(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<AskRequest>, // Json must be the last parameter
+) -> Json<AskResponse> {
+    let mut context = zones_context(&state);
+
+    // GPS on: Rust computes the distances, the model only reads them
+    match (body.lat, body.lon) {
+        (Some(lat), Some(lon)) => {
+            context.push_str("DISTANCES FROM THE USER (straight line):\n");
+            for n in &state.neighborhoods {
+                let d = distance_km(lat, lon, n.lat, n.lon);
+                context.push_str(&format!("{}: {:.1} km\n", n.neighborhood, d));
+            }
+        }
+        _ => context.push_str(
+            "User location is unknown. If asked about distance, tell them to press 'Use my location'.\n",
+        ),
+    }
+
+    let answer = match ask_groq(&body.question, &context).await {
+        Ok(text) => text,
+        Err(message) => {
+            println!("/ask error: {}", message); // also show it in the cargo run terminal
+            message
+        }
+    };
+    Json(AskResponse { answer })
+}
+
 #[tokio::main] // start the tokio engine
 async fn main() -> Result<(), Box<dyn Error>> {
+    dotenvy::dotenv().ok(); // read .env -> GROQ_API_KEY becomes available
     let state = Arc::new(AppState {
     zones: load_zones("data/zones.csv")?,
     neighborhoods: neighborhood_zones("data/neighborhoods.csv")?,
@@ -233,6 +352,7 @@ println!("Loaded {} neighborhoods", state.neighborhoods.len());
         .route("/health", get(health)) // does server work ?
         .route("/neighborhoods", get(list_neighborhoods))// open /the neighborhods list
         .route("/nearby", get(nearby))
+        .route("/ask", post(ask))
         .fallback_service(ServeDir::new("static")) // any other address: look for a file in static/ (the map UI at /)
         .with_state(state); // give the shared shelf to all handers 
 
