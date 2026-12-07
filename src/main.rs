@@ -78,6 +78,13 @@ async fn cheapest_zone(
         total_price: best.price_for(query.hours), // ipucu: best'in hangi metodu toplam fiyatı veriyordu?
     })
 }
+
+// endpoint: GET /health
+async fn health() -> &'static str {
+    "ok"
+}
+
+
 #[tokio::main] // start the tokio engine
 async fn main() -> Result<(), Box<dyn Error>> {
     let zones = Arc::new(load_zones("data/zones.csv")?); // read the CSV ONCE, put it on shared shelf 
@@ -85,6 +92,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let app = Router::new()
         .route("/zones", get(list_zones)) // open the /zones door
         .route("/cheapest", get(cheapest_zone)) // open /the cheapest door
+        .route("/health",get(health))// does server work ?       
         .with_state(zones); // give the shared shelf to all handers 
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?; // listen on port 3000
@@ -92,4 +100,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     axum::serve(listener, app).await?; // start the server and wait for requests
 
     Ok(())
+    
+
+    
 }
