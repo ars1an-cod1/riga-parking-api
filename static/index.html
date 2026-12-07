@@ -87,6 +87,14 @@
   .example:hover { border-color: var(--accent); }
   .answer { background: #F4F3EE; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; font-size: 15px; line-height: 1.6; white-space: pre-wrap; }
   .answer .q { font-size: 13px; color: var(--soft); margin: 0 0 8px; }
+  .places { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .place {
+    font: inherit; font-size: 13px; font-weight: 600; padding: 5px 11px; border-radius: 999px;
+    border: 1px solid var(--line); background: #fff; color: var(--ink); cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .place i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .place:hover { border-color: var(--accent); }
   .answer.err { background: #FCEBEB; color: #791F1F; border-color: #F7C1C1; }
   .ask-form { display: flex; gap: 8px; padding: 14px 28px 18px; border-top: 1px solid var(--line); }
   .ask-form input {
@@ -238,6 +246,8 @@
   }).addTo(map);
 
   let layer = L.layerGroup().addTo(map);
+  let allNeighborhoods = [];
+  let zonesInfo = [];
   let radius = null;
   let markersByKey = {};
 
@@ -281,6 +291,8 @@
 
   async function loadNeighborhoods() {
     const all = await getJson('/neighborhoods');
+    allNeighborhoods = all;
+    try { zonesInfo = await getJson('/zones'); } catch (e) { zonesInfo = []; }
     const names = [...new Set(all.map(n => n.neighborhood))].sort();
     fromSel.innerHTML = names.map(n => `<option value="${n}">${n}</option>`).join('');
     fromSel.value = names.includes('Vecriga') ? 'Vecriga' : names[0];
@@ -376,6 +388,7 @@
       document.getElementById('pane' + n).hidden = !on;
     });
     if (name === 'Ask') document.getElementById('askInput').focus();
+    if (name === 'Browse') search();
   }
   tabs.Browse.addEventListener('click', () => showTab('Browse'));
   tabs.Ask.addEventListener('click', () => showTab('Ask'));
@@ -415,6 +428,7 @@
       if (!res.ok) throw new Error('The API answered ' + res.status + '. Check the cargo run terminal for the error.');
       const data = await res.json();
       out.textContent = data.answer || '(empty answer)';
+      showPlaces(out, placesIn(data.answer || ''));
     } catch (e) {
       out.parentElement.classList.add('err');
       out.textContent = e.message.startsWith('The API') ? e.message : "Can't reach the API. Is cargo run still running?";
@@ -422,6 +436,59 @@
       askBtn.disabled = false;
       askInput.focus();
     }
+  }
+
+  // ---- answer -> map: find our neighborhood names in the answer text ----
+  const plain = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); // Āgenskalns -> agenskalns
+
+  function placesIn(text) {
+    const t = plain(text);
+    return allNeighborhoods.filter(n => t.includes(plain(n.neighborhood)));
+  }
+
+  function zoneText(zone) {
+    const z = zonesInfo.find(z => z.zone === zone);
+    if (!z) return 'Free';
+    return `Zone ${zone}: <b>${fmtPrice(z.first_hour)}</b> first hour, then ${fmtPrice(z.next_hour)}/h`;
+  }
+
+  function showPlaces(answerEl, found) {
+    if (!found.length) return;
+    layer.clearLayers();
+    if (radius) { map.removeLayer(radius); radius = null; }
+    markersByKey = {};
+
+    const groups = {};
+    found.forEach(n => (groups[keyOf(n)] = groups[keyOf(n)] || []).push(n));
+    Object.entries(groups).forEach(([key, g]) => {
+      const html = `<b>${g[0].neighborhood}</b><br>` + g.map(n => zoneText(n.zone)).join('<br>');
+      markersByKey[key] = L.marker([g[0].lat, g[0].lon], { icon: pinIcon(g.map(n => n.zone), false) })
+        .bindPopup(html).addTo(layer);
+    });
+
+    const pts = found.map(n => [n.lat, n.lon]);
+    if (pts.length === 1) map.flyTo(pts[0], 15, { duration: 0.8 });
+    else map.flyToBounds(L.latLngBounds(pts), { padding: [60, 60], duration: 0.8, maxZoom: 15 });
+
+    // "Show on map" buttons under the answer
+    const box = document.createElement('div');
+    box.className = 'places';
+    const seen = new Set();
+    found.forEach(n => {
+      if (seen.has(n.neighborhood)) return;
+      seen.add(n.neighborhood);
+      const b = document.createElement('button');
+      b.className = 'place';
+      b.type = 'button';
+      b.innerHTML = `<i style="background:${ZONE_COLOR[n.zone]}"></i>${n.neighborhood}`;
+      b.addEventListener('click', () => {
+        const m = markersByKey[keyOf(n)];
+        map.flyTo([n.lat, n.lon], 15, { duration: 0.6 });
+        if (m) m.openPopup();
+      });
+      box.appendChild(b);
+    });
+    answerEl.parentElement.appendChild(box);
   }
 
   askForm.addEventListener('submit', e => { e.preventDefault(); ask(askInput.value); });
