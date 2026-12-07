@@ -110,6 +110,11 @@
   }
   .route-info { margin-top: 6px; font-size: 13px; }
   .route-info a { color: var(--accent); font-weight: 600; }
+  .area-label {
+    font-size: 12px; font-weight: 600; color: var(--ink); white-space: nowrap;
+    text-align: center; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff;
+  }
+  .area-note { display: block; margin-top: 6px; font-size: 12px; color: var(--muted); }
   .answer.err { background: #FCEBEB; color: #791F1F; border-color: #F7C1C1; }
   .ask-form { display: flex; gap: 8px; padding: 14px 28px 18px; border-top: 1px solid var(--line); }
   .ask-form input {
@@ -249,6 +254,9 @@
     C: 'var(--zone-C)', D: 'var(--zone-D)', free: 'var(--zone-free)'
   };
 
+  const ZONE_HEX = { R: '#D9731A', A: '#D2433A', B: '#3B8F4A', C: '#3F6FB8', D: '#E2B62B', free: '#7D7F86' };
+  const AREA_RADIUS_M = 900; // approximate: we only have one point per neighborhood, not real zone borders
+
   const fromSel = document.getElementById('from');
   const kmInput = document.getElementById('km');
   const kmOut = document.getElementById('kmOut');
@@ -353,7 +361,7 @@
     rows.forEach(r => (groups[keyOf(r)] = groups[keyOf(r)] || []).push(r));
     Object.entries(groups).forEach(([key, g]) => {
       const isStart = g[0].neighborhood === from;
-      const m = L.marker([g[0].lat, g[0].lon], { icon: pinIcon(g.map(r => r.zone), isStart), zIndexOffset: isStart ? 1000 : 0 })
+      const m = L.marker([g[0].lat, g[0].lon], { icon: pinIcon(g.map(r => r.zone), isStart), zIndexOffset: isStart ? 1000 : 0, zones: g.map(r => r.zone) })
         .bindPopup(popupHtml(g))
         .addTo(layer);
       markersByKey[key] = m;
@@ -481,7 +489,7 @@
     found.forEach(n => (groups[keyOf(n)] = groups[keyOf(n)] || []).push(n));
     Object.entries(groups).forEach(([key, g]) => {
       const html = `<b>${g[0].neighborhood}</b><br>` + g.map(n => zoneText(n.zone)).join('<br>') + routeButton(g[0]);
-      markersByKey[key] = L.marker([g[0].lat, g[0].lon], { icon: pinIcon(g.map(n => n.zone), false) })
+      markersByKey[key] = L.marker([g[0].lat, g[0].lon], { icon: pinIcon(g.map(n => n.zone), false), zones: g.map(n => n.zone) })
         .bindPopup(html).addTo(layer);
     });
 
@@ -542,7 +550,7 @@
 
   // ---- route: my location -> place (OSRM public demo router, driving) ----
   function routeButton(p) {
-    return `<br><button class="route-btn" type="button" data-lat="${p.lat}" data-lon="${p.lon}">Route here</button><div class="route-info"></div>`;
+    return `<span class="area-note">Shaded circles: same zone (approximate area)</span><button class="route-btn" type="button" data-lat="${p.lat}" data-lon="${p.lon}">Route here</button><div class="route-info"></div>`;
   }
 
   async function routeTo(lat, lon, infoEl) {
@@ -571,6 +579,31 @@
     btn.dataset.bound = '1';
     btn.addEventListener('click', () => routeTo(+btn.dataset.lat, +btn.dataset.lon, btn.nextElementSibling));
   });
+
+  // ---- zone areas: click a pin -> circles around every neighborhood in the same zone ----
+  const areaLayer = L.layerGroup().addTo(map);
+
+  function showZoneAreas(zones) {
+    areaLayer.clearLayers();
+    allNeighborhoods
+      .filter(n => zones.includes(n.zone))
+      .forEach(n => {
+        L.circle([n.lat, n.lon], {
+          radius: AREA_RADIUS_M, color: ZONE_HEX[n.zone], weight: 1.5,
+          fillColor: ZONE_HEX[n.zone], fillOpacity: 0.18, interactive: false
+        }).addTo(areaLayer);
+        L.marker([n.lat, n.lon], {
+          icon: L.divIcon({ className: 'area-label', html: n.neighborhood, iconSize: [140, 16], iconAnchor: [70, -22] }),
+          interactive: false
+        }).addTo(areaLayer);
+      });
+  }
+
+  map.on('popupopen', e => {
+    const zones = e.popup._source && e.popup._source.options.zones;
+    if (zones) showZoneAreas(zones);
+  });
+  map.on('popupclose', () => areaLayer.clearLayers());
 
   askForm.addEventListener('submit', e => { e.preventDefault(); ask(askInput.value); });
   document.querySelectorAll('.example').forEach(b => b.addEventListener('click', () => ask(b.textContent)));
