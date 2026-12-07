@@ -1,4 +1,5 @@
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::{Json, Router, extract::Query, routing::{get, post}}; // import from axum: Json (response), Router (doors), get (GET request)
 use serde::{Deserialize, Serialize}; // import from serde: CSV -> Zone and Zone -> JSON
 use std::error::Error;
@@ -79,6 +80,7 @@ struct AskRequest {
 #[derive(Serialize)]
 struct AskResponse {
     answer: String,
+    sql: Vec<String>, // the queries Groq wrote, shown in the UI
 }
 
 impl Zone {
@@ -118,16 +120,16 @@ fn neighborhood_zones(path: &str) -> Result<Vec<Neighborhood>, Box<dyn Error>> {
     Ok(n_zones)
 }
 
-fn find_cheapest(zones: &Vec<Zone>, hours: f64) -> &Zone {
+fn find_cheapest(zones: &Vec<Zone>, hours: f64) -> Option<&Zone> {
     // <> is a tag: a list of Zones
-    let mut cheapest = &zones[0]; // start: assume the first one is the cheapest for comparing
+    let mut cheapest = zones.first()?; // start with the first one; empty list -> None instead of a panic
 
     for zone in zones {
         if zone.price_for(hours) < cheapest.price_for(hours) {
             cheapest = zone; // new leader, not final yet
         }
     }
-    cheapest // loop finished = champion
+    Some(cheapest) // loop finished = champion
 }
 
 // distance between two points on Earth, in km (Haversine formula)
@@ -159,35 +161,6 @@ fn find_price(zones: &Vec<Zone>, letter: &str) -> f64 {
     0.0                              // loop is done we couldn't find 
 }
 
-// "paid 8:00-20:00" or "free all day"
-fn hours(start: Option<u32>, end: Option<u32>) -> String {
-    match (start, end) {
-        (Some(s), Some(e)) => format!("paid {}:00-{}:00", s, e),
-        _ => "free all day".to_string(),
-    }
-}
-
-// our data as plain text for the model: zones, prices, hours, neighborhoods
-fn zones_context(state: &AppState) -> String {
-    let mut text = String::from("ZONES:\n");
-    for z in &state.zones {
-        text.push_str(&format!(
-            "Zone {}: first hour {} EUR, each next hour {} EUR. Weekdays {}, Saturday {}, Sunday {}.\n",
-            z.zone,
-            z.first_hour,
-            z.next_hour,
-            hours(z.weekday_start, z.weekday_end),
-            hours(z.sat_start, z.sat_end),
-            hours(z.sun_start, z.sun_end)
-        ));
-    }
-    text.push_str("NEIGHBORHOODS:\n");
-    for n in &state.neighborhoods {
-        text.push_str(&format!("{} is in zone {}.\n", n.neighborhood, n.zone));
-    }
-    text
-}
-
 fn find_neighborhood(list: &Vec<Neighborhood>, name: &str) -> Option<Neighborhood> {
     for n in list {
         if n.neighborhood == name {
@@ -205,14 +178,15 @@ async fn list_zones(State(state): State<Arc<AppState>>) -> Json<Vec<Zone>> {
 async fn cheapest_zone(
     State(state): State<Arc<AppState>>, // the shared list (no CSV)
     Query(query): Query<CheapestQuery>,
-) -> Json<CheapestResponse> {
-    let best = find_cheapest(&state.zones,query.hours); // the hours from URL
+) -> Result<Json<CheapestResponse>, StatusCode> {
+    // no zones loaded -> 404 instead of crashing
+    let best = find_cheapest(&state.zones, query.hours).ok_or(StatusCode::NOT_FOUND)?;
 
-    Json(CheapestResponse {
+    Ok(Json(CheapestResponse {
         zone: best.zone.clone(), // make copy the cheapest one
         hours: query.hours,
         total_price: best.price_for(query.hours), // ipucu: best'in hangi metodu toplam fiyatı veriyordu?
-    })
+    }))
 }
 
 // endpoint: GET /health
@@ -255,10 +229,10 @@ async fn nearby(
 
     // 5. sort: cheapest first, and if the price is the same, closer first
     results.sort_by(|a, b| {
+        // total_cmp never fails (even for NaN), so no unwrap needed
         a.price_per_hour
-            .partial_cmp(&b.price_per_hour)
-            .unwrap()
-            .then(a.distance_km.partial_cmp(&b.distance_km).unwrap())
+            .total_cmp(&b.price_per_hour)
+            .then(a.distance_km.total_cmp(&b.distance_km))
     });
 
     Json(results)
@@ -266,25 +240,49 @@ async fn nearby(
 
 
 
-// sends the question + our data to Groq, returns the answer text
-// (errors come back as Err(message), so the user sees what went wrong)
-async fn ask_groq(question: &str, context: &str) -> Result<String, String> {
+// ---------- POST /ask: an agent that writes SQL ----------
+
+// what Groq knows about our database: the SCHEMA, not the data
+const DB_SCHEMA: &str = "SQLite database, two tables:
+zones(zone TEXT, first_hour REAL, next_hour REAL, min_fee REAL,
+      weekday_start INTEGER, weekday_end INTEGER, sat_start INTEGER, sat_end INTEGER,
+      sun_start INTEGER, sun_end INTEGER)
+  - one row per paid zone: R, A, B, C, D. Prices in EUR.
+  - price for h hours = first_hour + (h - 1) * next_hour
+  - *_start / *_end = paid hours of that day (24h clock). NULL = free all day.
+neighborhoods(neighborhood TEXT, zone TEXT, lat REAL, lon REAL)
+  - zone 'free' = no paid parking; it has no row in zones (use LEFT JOIN).
+  - neighborhood names have no accents, e.g. 'Agenskalns', 'Vecriga'.";
+
+// the tool menu we give Groq: one function, run_sql(query)
+fn tools() -> serde_json::Value {
+    serde_json::json!([{
+        "type": "function",
+        "function": {
+            "name": "run_sql",
+            "description": "Run ONE read-only SQLite SELECT on the parking database and get the rows as JSON.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "A single SQLite SELECT statement" }
+                },
+                "required": ["query"]
+            }
+        }
+    }])
+}
+
+// one call to Groq with the whole conversation so far; returns Groq's message
+async fn call_groq(messages: &Vec<serde_json::Value>) -> Result<serde_json::Value, String> {
     let key = std::env::var("GROQ_API_KEY").map_err(|_| "GROQ_API_KEY is missing in .env".to_string())?;
-    let system = format!(
-        "You are the assistant of Riga Parking, a map app for street parking in Riga, Latvia. \
-         Answer ONLY from the data below. If a street or place is not in the data, say you don't know its zone \
-         and ask which neighborhood it is in. Answer in 2-3 short sentences, plain text, no markdown.\n\n{}",
-        context
-    );
+    let base = std::env::var("GROQ_BASE_URL").unwrap_or("https://api.groq.com/openai/v1".to_string());
     let body = serde_json::json!({
         "model": "openai/gpt-oss-120b",
-        "messages": [
-            { "role": "system", "content": system },
-            { "role": "user", "content": question }
-        ]
+        "messages": messages,
+        "tools": tools()
     });
     let res: serde_json::Value = reqwest::Client::new()
-        .post("https://api.groq.com/openai/v1/chat/completions")
+        .post(format!("{}/chat/completions", base))
         .bearer_auth(key)
         .json(&body)
         .send()
@@ -294,45 +292,85 @@ async fn ask_groq(question: &str, context: &str) -> Result<String, String> {
         .await
         .map_err(|e| format!("Groq sent something that is not JSON: {}", e))?;
 
-    // Groq answers with either choices[0].message.content or error.message
-    match res["choices"][0]["message"]["content"].as_str() {
-        Some(text) => Ok(text.to_string()),
-        None => Err(format!(
-            "Groq error: {}",
-            res["error"]["message"].as_str().unwrap_or("unknown error")
-        )),
+    if let Some(msg) = res["error"]["message"].as_str() {
+        return Err(format!("Groq error: {}", msg));
     }
+    Ok(res["choices"][0]["message"].clone())
 }
 
-// endpoint: POST /ask  {"question": "...", "lat": .., "lon": ..} -> {"answer": "..."}
+// the agent loop: Groq either answers, or asks us to run SQL; max 4 rounds
+async fn ask_agent(question: &str, extra: &str) -> Result<(String, Vec<String>), String> {
+    let system = format!(
+        "You are the assistant of Riga Parking, a map app for street parking in Riga, Latvia.\n\
+         To answer, look up the facts with the run_sql tool. Never guess prices, zones or hours.\n\
+         If a street or place is not in the database, say you don't know its zone and ask which neighborhood it is in.\n\
+         Answer in 2-3 short sentences, plain text, no markdown.\n\n{}\n\n{}",
+        DB_SCHEMA, extra
+    );
+    let mut messages = vec![
+        serde_json::json!({ "role": "system", "content": system }),
+        serde_json::json!({ "role": "user", "content": question }),
+    ];
+    let mut queries = Vec::new(); // every SQL Groq wrote, for the UI
+
+    for _round in 0..4 {
+        let reply = call_groq(&messages).await?;
+        let calls = reply["tool_calls"].as_array().cloned().unwrap_or_default();
+
+        // no tool call -> this is the final answer
+        if calls.is_empty() {
+            let text = reply["content"].as_str().unwrap_or("").to_string();
+            return Ok((text, queries));
+        }
+
+        // Groq wants SQL: keep its message, run every query, send the rows back
+        messages.push(reply.clone());
+        for call in calls {
+            let args: serde_json::Value =
+                serde_json::from_str(call["function"]["arguments"].as_str().unwrap_or("{}")).unwrap_or_default();
+            let query = args["query"].as_str().unwrap_or("").to_string();
+            println!("Groq SQL: {}", query);
+
+            let result = match run_sql(&query) {
+                Ok(rows) => serde_json::json!({ "rows": rows }),
+                Err(e) => serde_json::json!({ "error": e }), // Groq sees the error and can fix its SQL
+            };
+            queries.push(query);
+            messages.push(serde_json::json!({
+                "role": "tool",
+                "tool_call_id": call["id"],
+                "content": result.to_string()
+            }));
+        }
+    }
+    Err("Groq needed too many steps, try a simpler question".to_string())
+}
+
+// endpoint: POST /ask  {"question": "...", "lat": .., "lon": ..} -> {"answer": "...", "sql": [...]}
 async fn ask(
     State(state): State<Arc<AppState>>,
     Json(body): Json<AskRequest>, // Json must be the last parameter
 ) -> Json<AskResponse> {
-    let mut context = zones_context(&state);
-
-    // GPS on: Rust computes the distances, the model only reads them
+    // GPS on: Rust computes the distances (SQLite has no easy trigonometry), Groq only reads them
+    let mut extra = String::new();
     match (body.lat, body.lon) {
         (Some(lat), Some(lon)) => {
-            context.push_str("DISTANCES FROM THE USER (straight line):\n");
+            extra.push_str("Distances from the user (straight line):\n");
             for n in &state.neighborhoods {
                 let d = distance_km(lat, lon, n.lat, n.lon);
-                context.push_str(&format!("{}: {:.1} km\n", n.neighborhood, d));
+                extra.push_str(&format!("{}: {:.1} km\n", n.neighborhood, d));
             }
         }
-        _ => context.push_str(
-            "User location is unknown. If asked about distance, tell them to press 'Use my location'.\n",
-        ),
+        _ => extra.push_str("User location is unknown. If asked about distance, tell them to press 'Use my location'."),
     }
 
-    let answer = match ask_groq(&body.question, &context).await {
-        Ok(text) => text,
+    match ask_agent(&body.question, &extra).await {
+        Ok((answer, sql)) => Json(AskResponse { answer, sql }),
         Err(message) => {
-            println!("/ask error: {}", message); // also show it in the cargo run terminal
-            message
+            println!("/ask error: {}", message);
+            Json(AskResponse { answer: message, sql: Vec::new() })
         }
-    };
-    Json(AskResponse { answer })
+    }
 }
 
 // ---------- SQLite: the same data as tables, so Groq can query it with SQL ----------
