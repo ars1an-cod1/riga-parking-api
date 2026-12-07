@@ -99,6 +99,7 @@
   .price { text-align: right; }
   .price .amount { font-family: 'Space Grotesk', Arial, sans-serif; font-weight: 700; font-size: 19px; }
   .price .unit { font-size: 12px; color: var(--muted); display: block; }
+  .price .next { font-size: 12px; color: var(--soft); display: block; margin-top: 2px; }
   .tag-best {
     display: inline-block; font-size: 11px; font-weight: 600; color: var(--accent);
     background: #EEEDFE; border-radius: 6px; padding: 2px 7px; margin-left: 6px; vertical-align: 2px;
@@ -189,6 +190,8 @@
   let markersByKey = {};
 
   const fmtPrice = p => p === 0 ? 'Free' : '€' + p.toFixed(2);
+  // next_hour_price appears once the API sends it
+  const nextText = r => r.next_hour_price ? `, then ${fmtPrice(r.next_hour_price)}/h` : '';
   const fmtKm = d => d < 0.05 ? 'You are here' : d.toFixed(2) + ' km away';
   const zoneLabel = z => z === 'free' ? 'Free' : z;
   const keyOf = r => r.lat.toFixed(4) + ',' + r.lon.toFixed(4);
@@ -208,7 +211,7 @@
 
   function popupHtml(rows) {
     const r0 = rows[0];
-    const lines = rows.map(r => `Zone ${zoneLabel(r.zone)}: <b>${fmtPrice(r.price_per_hour)}</b>${r.price_per_hour ? ' / first hour' : ''}`).join('<br>');
+    const lines = rows.map(r => `Zone ${zoneLabel(r.zone)}: <b>${fmtPrice(r.price_per_hour)}</b>${r.price_per_hour ? ' first hour' + nextText(r) : ''}`).join('<br>');
     return `<b>${r0.neighborhood}</b><br>${lines}<br><span style="color:#5A6478">${fmtKm(r0.distance_km)}</span>`;
   }
 
@@ -291,6 +294,7 @@
         <div class="price">
           <span class="amount">${fmtPrice(r.price_per_hour)}</span>
           <span class="unit">${r.price_per_hour ? 'first hour' : 'no fee'}</span>
+          ${r.next_hour_price ? `<span class="next">then ${fmtPrice(r.next_hour_price)} / h</span>` : ''}
         </div>`;
       const open = () => {
         document.querySelectorAll('.card.active').forEach(c => c.classList.remove('active'));
