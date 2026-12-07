@@ -69,6 +69,37 @@
   input[type=range] { flex: 1; accent-color: var(--accent); }
   .km { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 64px; text-align: right; }
 
+  .tabs { display: flex; gap: 8px; padding: 4px 28px 0; }
+  .tab {
+    font: inherit; font-size: 14px; font-weight: 600; padding: 8px 18px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--paper); color: var(--ink); cursor: pointer;
+  }
+  .tab[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .pane { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  .pane[hidden] { display: none; }
+  .ask { padding: 18px 28px; display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; overflow-y: auto; }
+  .examples { display: flex; flex-direction: column; gap: 8px; }
+  .example {
+    font: inherit; font-size: 14px; text-align: left; padding: 9px 14px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--paper); color: var(--ink); cursor: pointer;
+  }
+  .example:hover { border-color: var(--accent); }
+  .answer { background: #F4F3EE; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; font-size: 15px; line-height: 1.6; white-space: pre-wrap; }
+  .answer .q { font-size: 13px; color: var(--soft); margin: 0 0 8px; }
+  .answer.err { background: #FCEBEB; color: #791F1F; border-color: #F7C1C1; }
+  .ask-form { display: flex; gap: 8px; padding: 14px 28px 18px; border-top: 1px solid var(--line); }
+  .ask-form input {
+    flex: 1; font: inherit; font-size: 15px; padding: 11px 12px; border: 1px solid var(--line);
+    border-radius: 10px; background: var(--paper); color: var(--ink);
+  }
+  .ask-form input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .ask-form button {
+    font: inherit; font-weight: 600; padding: 0 16px; border: none; border-radius: 10px;
+    background: var(--accent); color: #fff; cursor: pointer;
+  }
+  .ask-form button:disabled { opacity: 0.5; cursor: default; }
+
   .summary { padding: 16px 28px 8px; font-size: 14px; color: var(--soft); min-height: 44px; }
   .summary b { color: var(--ink); }
 
@@ -138,6 +169,12 @@
     <p class="tagline">Pick where you are going. See every parking zone nearby, cheapest first.</p>
   </header>
 
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" id="tabBrowse" aria-selected="true" aria-controls="paneBrowse">Browse</button>
+    <button class="tab" role="tab" id="tabAsk" aria-selected="false" aria-controls="paneAsk">Ask</button>
+  </div>
+
+  <section class="pane" id="paneBrowse" role="tabpanel" aria-labelledby="tabBrowse">
   <div class="controls">
     <label class="field" for="from">Start from</label>
     <select id="from" aria-label="Starting neighborhood"></select>
@@ -151,6 +188,21 @@
 
   <div class="summary" id="summary" aria-live="polite"></div>
   <ul class="list" id="list"></ul>
+  </section>
+
+  <section class="pane" id="paneAsk" role="tabpanel" aria-labelledby="tabAsk" hidden>
+    <div class="ask" id="askLog" aria-live="polite">
+      <div class="examples">
+        <button class="example">Which zone is cheapest for 3 hours?</button>
+        <button class="example">Is parking free on Sunday in Riga?</button>
+        <button class="example">What is the difference between zone A and zone B?</button>
+      </div>
+    </div>
+    <form class="ask-form" id="askForm">
+      <input id="askInput" type="text" placeholder="Ask about parking in Riga…" aria-label="Your question" autocomplete="off">
+      <button id="askBtn" type="submit">Ask</button>
+    </form>
+  </section>
 
   <div class="legend" aria-label="Zone colours">
     <span><i style="background:var(--zone-R)"></i>R</span>
@@ -314,6 +366,66 @@
   kmInput.addEventListener('change', search);
 
   loadNeighborhoods().then(search).catch(showError);
+
+  // ---- tabs ----
+  const tabs = { Browse: document.getElementById('tabBrowse'), Ask: document.getElementById('tabAsk') };
+  function showTab(name) {
+    Object.entries(tabs).forEach(([n, t]) => {
+      const on = n === name;
+      t.setAttribute('aria-selected', on);
+      document.getElementById('pane' + n).hidden = !on;
+    });
+    if (name === 'Ask') document.getElementById('askInput').focus();
+  }
+  tabs.Browse.addEventListener('click', () => showTab('Browse'));
+  tabs.Ask.addEventListener('click', () => showTab('Ask'));
+
+  // ---- ask: POST /ask {question} -> {answer} ----
+  const askLog = document.getElementById('askLog');
+  const askForm = document.getElementById('askForm');
+  const askInput = document.getElementById('askInput');
+  const askBtn = document.getElementById('askBtn');
+
+  function addCard(question, text, isError) {
+    const card = document.createElement('div');
+    card.className = 'answer' + (isError ? ' err' : '');
+    const q = document.createElement('p');
+    q.className = 'q';
+    q.textContent = question;
+    const a = document.createElement('div');
+    a.textContent = text;
+    card.append(q, a);
+    askLog.appendChild(card);
+    card.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    return a;
+  }
+
+  async function ask(question) {
+    if (!question.trim()) { askInput.focus(); return; }
+    askBtn.disabled = true;
+    askInput.value = '';
+    const out = addCard(question, 'Thinking…');
+    try {
+      const res = await fetch('/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question })
+      });
+      if (res.status === 404 || res.status === 405) throw new Error('The API has no POST /ask yet. Add it in src/main.rs and restart cargo run.');
+      if (!res.ok) throw new Error('The API answered ' + res.status + '. Check the cargo run terminal for the error.');
+      const data = await res.json();
+      out.textContent = data.answer || '(empty answer)';
+    } catch (e) {
+      out.parentElement.classList.add('err');
+      out.textContent = e.message.startsWith('The API') ? e.message : "Can't reach the API. Is cargo run still running?";
+    } finally {
+      askBtn.disabled = false;
+      askInput.focus();
+    }
+  }
+
+  askForm.addEventListener('submit', e => { e.preventDefault(); ask(askInput.value); });
+  document.querySelectorAll('.example').forEach(b => b.addEventListener('click', () => ask(b.textContent)));
 </script>
 </body>
 </html>
