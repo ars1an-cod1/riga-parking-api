@@ -335,6 +335,99 @@ async fn ask(
     Json(AskResponse { answer })
 }
 
+// ---------- SQLite: the same data as tables, so Groq can query it with SQL ----------
+
+const DB_PATH: &str = "data/parking.db";
+
+// build data/parking.db from the lists we already loaded (runs once at startup)
+fn build_db(state: &AppState) -> Result<(), rusqlite::Error> {
+    let _ = std::fs::remove_file(DB_PATH); // start fresh every time: the CSVs are the source of truth
+    let db = rusqlite::Connection::open(DB_PATH)?;
+
+    db.execute_batch(
+        "CREATE TABLE zones (
+            zone TEXT PRIMARY KEY,
+            first_hour REAL, next_hour REAL, min_fee REAL,
+            weekday_start INTEGER, weekday_end INTEGER,
+            sat_start INTEGER, sat_end INTEGER,
+            sun_start INTEGER, sun_end INTEGER
+        );
+        CREATE TABLE neighborhoods (
+            neighborhood TEXT, zone TEXT, lat REAL, lon REAL
+        );",
+    )?;
+
+    for z in &state.zones {
+        db.execute(
+            "INSERT INTO zones VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            rusqlite::params![
+                z.zone, z.first_hour, z.next_hour, z.min_fee,
+                z.weekday_start, z.weekday_end, z.sat_start, z.sat_end, z.sun_start, z.sun_end
+            ],
+        )?;
+    }
+    for n in &state.neighborhoods {
+        db.execute(
+            "INSERT INTO neighborhoods VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![n.neighborhood, n.zone, n.lat, n.lon],
+        )?;
+    }
+    Ok(())
+}
+
+// run ONE read-only SELECT and return the rows as JSON objects
+// (this is the function Groq will use as a tool in the next step)
+fn run_sql(query: &str) -> Result<Vec<serde_json::Value>, String> {
+    let q = query.trim().trim_end_matches(';');
+    let lower = q.to_lowercase();
+    if !(lower.starts_with("select") || lower.starts_with("with")) {
+        return Err("Only SELECT queries are allowed".to_string());
+    }
+    if q.contains(';') {
+        return Err("Only one query at a time".to_string());
+    }
+
+    // read-only connection: even a bad query cannot change or delete data
+    let db = rusqlite::Connection::open_with_flags(DB_PATH, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    let mut stmt = db.prepare(q).map_err(|e| e.to_string())?;
+    let columns: Vec<String> = stmt.column_names().map(|c| c.to_string()).collect();
+
+    let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let mut obj = serde_json::Map::new();
+        for (i, name) in columns.iter().enumerate() {
+            let value = match row.get_ref(i).map_err(|e| e.to_string())? {
+                rusqlite::types::ValueRef::Null => serde_json::Value::Null,
+                rusqlite::types::ValueRef::Integer(n) => serde_json::json!(n),
+                rusqlite::types::ValueRef::Real(f) => serde_json::json!(f),
+                rusqlite::types::ValueRef::Text(t) => serde_json::json!(String::from_utf8_lossy(t)),
+                rusqlite::types::ValueRef::Blob(_) => serde_json::json!("<blob>"),
+            };
+            obj.insert(name.clone(), value);
+        }
+        out.push(serde_json::Value::Object(obj));
+        if out.len() >= 200 {
+            break; // never send huge results
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+struct SqlQuery {
+    q: String,
+}
+
+// endpoint: GET /sql?q=SELECT ... (for trying queries in the browser)
+async fn sql(Query(query): Query<SqlQuery>) -> Json<serde_json::Value> {
+    match run_sql(&query.q) {
+        Ok(rows) => Json(serde_json::json!({ "rows": rows })),
+        Err(message) => Json(serde_json::json!({ "error": message })),
+    }
+}
+
 #[tokio::main] // start the tokio engine
 async fn main() -> Result<(), Box<dyn Error>> {
     dotenvy::dotenv().ok(); // read .env -> GROQ_API_KEY becomes available
@@ -343,6 +436,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     neighborhoods: neighborhood_zones("data/neighborhoods.csv")?,
 });
 println!("Loaded {} neighborhoods", state.neighborhoods.len());
+    build_db(&state)?; // CSV -> data/parking.db (tables: zones, neighborhoods)
+    println!("SQLite ready: {}", DB_PATH);
 
 
 
@@ -353,6 +448,7 @@ println!("Loaded {} neighborhoods", state.neighborhoods.len());
         .route("/neighborhoods", get(list_neighborhoods))// open /the neighborhods list
         .route("/nearby", get(nearby))
         .route("/ask", post(ask))
+        .route("/sql", get(sql)) // try SQL: /sql?q=SELECT * FROM zones
         .fallback_service(ServeDir::new("static")) // any other address: look for a file in static/ (the map UI at /)
         .with_state(state); // give the shared shelf to all handers 
 
