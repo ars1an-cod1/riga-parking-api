@@ -95,6 +95,21 @@
   }
   .place i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
   .place:hover { border-color: var(--accent); }
+  .locate {
+    margin-top: 14px; font: inherit; font-size: 14px; font-weight: 600; padding: 8px 14px;
+    border-radius: 999px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); cursor: pointer;
+    display: inline-flex; align-items: center; gap: 8px;
+  }
+  .locate:hover { border-color: var(--accent); }
+  .locate .dot { width: 10px; height: 10px; border-radius: 50%; background: #2B7BE4; box-shadow: 0 0 0 3px #CFE2FB; }
+  .locate-status { font-size: 13px; color: var(--soft); margin: 6px 0 0; min-height: 18px; }
+  .me { width: 16px; height: 16px; border-radius: 50%; background: #2B7BE4; border: 3px solid #fff; box-shadow: 0 0 0 4px rgba(43,123,228,0.25); }
+  .route-btn {
+    margin-top: 8px; font: inherit; font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 8px;
+    border: none; background: var(--accent); color: #fff; cursor: pointer;
+  }
+  .route-info { margin-top: 6px; font-size: 13px; }
+  .route-info a { color: var(--accent); font-weight: 600; }
   .answer.err { background: #FCEBEB; color: #791F1F; border-color: #F7C1C1; }
   .ask-form { display: flex; gap: 8px; padding: 14px 28px 18px; border-top: 1px solid var(--line); }
   .ask-form input {
@@ -175,6 +190,8 @@
   <header>
     <h1 class="brand">Riga <span>Parking</span></h1>
     <p class="tagline">Pick where you are going. See every parking zone nearby, cheapest first.</p>
+    <button class="locate" id="locateBtn" type="button"><span class="dot" aria-hidden="true"></span>Use my location</button>
+    <p class="locate-status" id="locateStatus" aria-live="polite"></p>
   </header>
 
   <div class="tabs" role="tablist">
@@ -274,7 +291,7 @@
   function popupHtml(rows) {
     const r0 = rows[0];
     const lines = rows.map(r => `Zone ${zoneLabel(r.zone)}: <b>${fmtPrice(r.price_per_hour)}</b>${r.price_per_hour ? ' first hour' + nextText(r) : ''}`).join('<br>');
-    return `<b>${r0.neighborhood}</b><br>${lines}<br><span style="color:#5A6478">${fmtKm(r0.distance_km)}</span>`;
+    return `<b>${r0.neighborhood}</b><br>${lines}<br><span style="color:#5A6478">${fmtKm(r0.distance_km)}</span>` + routeButton(r0);
   }
 
   // ---- data ----
@@ -315,6 +332,7 @@
 
   function render(from, km, rows) {
     layer.clearLayers();
+    if (routeLine) { map.removeLayer(routeLine); routeLine = null; }
     if (radius) map.removeLayer(radius);
     markersByKey = {};
     list.innerHTML = '';
@@ -461,7 +479,7 @@
     const groups = {};
     found.forEach(n => (groups[keyOf(n)] = groups[keyOf(n)] || []).push(n));
     Object.entries(groups).forEach(([key, g]) => {
-      const html = `<b>${g[0].neighborhood}</b><br>` + g.map(n => zoneText(n.zone)).join('<br>');
+      const html = `<b>${g[0].neighborhood}</b><br>` + g.map(n => zoneText(n.zone)).join('<br>') + routeButton(g[0]);
       markersByKey[key] = L.marker([g[0].lat, g[0].lon], { icon: pinIcon(g.map(n => n.zone), false) })
         .bindPopup(html).addTo(layer);
     });
@@ -490,6 +508,68 @@
     });
     answerEl.parentElement.appendChild(box);
   }
+
+  // ---- GPS: where am I? ----
+  const locateBtn = document.getElementById('locateBtn');
+  const locateStatus = document.getElementById('locateStatus');
+  let me = null;          // {lat, lon} once the user allows location
+  let meMarker = null;
+  let routeLine = null;
+
+  function locate() {
+    return new Promise((resolve, reject) => {
+      if (!navigator.geolocation) return reject(new Error('This browser has no GPS support.'));
+      locateStatus.textContent = 'Asking for your location…';
+      navigator.geolocation.getCurrentPosition(pos => {
+        me = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+        if (meMarker) map.removeLayer(meMarker);
+        meMarker = L.marker([me.lat, me.lon], {
+          icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [16, 16], iconAnchor: [8, 8] }),
+          zIndexOffset: 2000
+        }).bindPopup('<b>You are here</b>').addTo(map);
+        locateStatus.textContent = 'Location on. Open a pin and press "Route here".';
+        resolve(me);
+      }, err => {
+        locateStatus.textContent = err.code === 1
+          ? 'Location blocked. Allow it in the browser (lock icon next to the address).'
+          : 'Could not get your location.';
+        reject(err);
+      }, { enableHighAccuracy: true, timeout: 10000 });
+    });
+  }
+  locateBtn.addEventListener('click', () => locate().then(() => map.flyTo([me.lat, me.lon], 14, { duration: 0.6 })).catch(() => {}));
+
+  // ---- route: my location -> place (OSRM public demo router, driving) ----
+  function routeButton(p) {
+    return `<br><button class="route-btn" type="button" data-lat="${p.lat}" data-lon="${p.lon}">Route here</button><div class="route-info"></div>`;
+  }
+
+  async function routeTo(lat, lon, infoEl) {
+    try {
+      if (!me) await locate();
+    } catch (e) { infoEl.textContent = 'Turn on your location first.'; return; }
+    infoEl.textContent = 'Finding the route…';
+    const gmaps = `https://www.google.com/maps/dir/?api=1&origin=${me.lat},${me.lon}&destination=${lat},${lon}&travelmode=driving`;
+    try {
+      const url = `https://router.project-osrm.org/route/v1/driving/${me.lon},${me.lat};${lon},${lat}?overview=full&geometries=geojson`;
+      const data = await getJson(url);
+      const r = data.routes[0];
+      if (routeLine) map.removeLayer(routeLine);
+      routeLine = L.geoJSON(r.geometry, { style: { color: '#2B7BE4', weight: 5, opacity: 0.85 } }).addTo(map);
+      map.flyToBounds(routeLine.getBounds(), { padding: [50, 50], duration: 0.8 });
+      infoEl.innerHTML = `<b>${(r.distance / 1000).toFixed(1)} km</b> · ${Math.round(r.duration / 60)} min drive<br><a href="${gmaps}" target="_blank" rel="noopener">Open in Google Maps</a>`;
+    } catch (e) {
+      infoEl.innerHTML = `Route service not reachable. <a href="${gmaps}" target="_blank" rel="noopener">Open in Google Maps</a>`;
+    }
+  }
+
+  // buttons live inside popups, so listen when a popup opens
+  map.on('popupopen', e => {
+    const btn = e.popup.getElement().querySelector('.route-btn');
+    if (!btn || btn.dataset.bound) return;
+    btn.dataset.bound = '1';
+    btn.addEventListener('click', () => routeTo(+btn.dataset.lat, +btn.dataset.lon, btn.nextElementSibling));
+  });
 
   askForm.addEventListener('submit', e => { e.preventDefault(); ask(askInput.value); });
   document.querySelectorAll('.example').forEach(b => b.addEventListener('click', () => ask(b.textContent)));
