@@ -426,6 +426,7 @@
   tabs.Ask.addEventListener('click', () => showTab('Ask'));
 
   // ---- ask: POST /ask {question} -> {answer} ----
+  const DEBUG = new URLSearchParams(location.search).has('debug'); // localhost:3000/?debug=1
   const askLog = document.getElementById('askLog');
   const askForm = document.getElementById('askForm');
   const askInput = document.getElementById('askInput');
@@ -461,11 +462,17 @@
       if (!res.ok) throw new Error('The API answered ' + res.status + '. Check the cargo run terminal for the error.');
       const data = await res.json();
       out.textContent = data.answer || '(empty answer)';
+      // SQL goes to DevTools (F12 -> Console); on the card only with ?debug=1
       if (data.sql && data.sql.length) {
+        console.groupCollapsed(`[Riga Parking] SQL for: "${question}"`);
+        data.sql.forEach(q => console.log(q));
+        console.groupEnd();
+      }
+      if (DEBUG && data.sql && data.sql.length) {
         const box = document.createElement('details');
         box.className = 'sql';
         const sum = document.createElement('summary');
-        sum.textContent = `SQL written by Groq (${data.sql.length})`;
+        sum.textContent = `Show query (${data.sql.length})`;
         box.appendChild(sum);
         data.sql.forEach(q => { const pre = document.createElement('pre'); pre.textContent = q; box.appendChild(pre); });
         out.parentElement.appendChild(box);
