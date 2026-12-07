@@ -29,6 +29,7 @@ struct NearbyItem{
     lat: f64,
     lon: f64,
     price_per_hour: f64,
+    next_hour_price: f64, // price of every hour after the first
     distance_km: f64,
 
 
@@ -119,6 +120,16 @@ fn distance_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     2.0 * r * a.sqrt().asin()
 }
 
+// same search as find_price, but returns the price of each next hour
+fn find_next_price(zones: &Vec<Zone>, letter: &str) -> f64 {
+    for z in zones {
+        if z.zone == letter {
+            return z.next_hour;
+        }
+    }
+    0.0 // free zones are not in zones.csv
+}
+
 fn find_price(zones: &Vec<Zone>, letter: &str) -> f64 {
     for z in zones {
         if z.zone == letter{
@@ -187,6 +198,7 @@ async fn nearby(
                 lat: n.lat,
                 lon: n.lon,
                 price_per_hour: find_price(&state.zones, &n.zone),
+                next_hour_price: find_next_price(&state.zones, &n.zone),
                 distance_km: d,
             });
         }
